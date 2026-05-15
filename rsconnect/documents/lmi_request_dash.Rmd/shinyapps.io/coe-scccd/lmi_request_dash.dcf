@@ -1,0 +1,12 @@
+name: lmi_request_dash
+title: LMI_Request_Dash
+username: coe-scccd
+account: coe-scccd
+server: shinyapps.io
+hostUrl: https://api.shinyapps.io/v1
+appId: 14928009
+bundleId: 11110846
+url: https://coe-scccd.shinyapps.io/lmi_request_dash/
+version: 1
+asMultiple: FALSE
+asStatic: FALSE

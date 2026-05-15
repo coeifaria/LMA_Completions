@@ -1,0 +1,378 @@
+---
+title: "LMI Request Analysis Dashboard"
+output: 
+  flexdashboard::flex_dashboard:
+    orientation: rows
+    vertical_layout: fill
+    source_code: embed
+runtime: shiny
+---
+
+```{r setup, include=FALSE}
+# Load necessary libraries for the dashboard
+library(flexdashboard)
+library(shiny)
+library(plotly)
+library(DT)
+library(dplyr)
+library(lubridate)
+library(tools)
+
+#CVML_24_25_LMA_Completion_Time <- read_excel("C:/Users/if001/Downloads/CVML 24-25 LMA Completion Time.xlsx")
+
+#df <- CVML_24_25_LMA_Completion_Time %>%
+#  rename(DateReceived = `Date Received`) %>%
+#  mutate(
+#    done = ifelse(is.na(`Date Marked \r\nCompleted`), "in_progress", "complete"),
+#    `Date Marked \r\nCompleted` = as.Date(`Date Marked \r\nCompleted`, format = "%Y/%m/%d"),
+#    DateMarked = as.Date(ifelse(is.na(`Date Marked \r\nCompleted`), Sys.Date(), NA)),
+#    DateMarkedComplete = as.Date(ifelse(is.na(`Date Marked \r\nCompleted`), DateMarked, `Date Marked \r\nCompleted`)),
+#    date_dist = (difftime(
+#      DateMarkedComplete, 
+#      DateReceived,
+#      units = "weeks")),
+#    monthyear = format(DateReceived, "%Y-%m"),
+#  ) %>%
+#  select(College, `LMI Request`, Assignee, DateReceived, DateMarkedComplete, done, date_dist, monthyear)
+
+# --- Load Your Dataset ---
+# The dashboard now reads directly from the provided CSV file.
+#df <- read.csv("completion_time.csv")
+#df <- read.csv("completion_time2.csv")
+df <- read.csv("Completion_time2.csv")
+#df <- read.csv("completion_time.csv")
+
+# --- Data Pre-processing ---
+# This section cleans and prepares your data for visualization.
+df <- df %>%
+  #filter(!is.na(DateMarkedComplete)) %>%
+  filter(done != "") %>% # <-- ADD THIS LINE
+  mutate(
+    # Convert date columns from character to Date objects, using the correct source columns
+    request_date = as.Date(DateReceived),
+    completion_date = as.Date(DateMarkedComplete),
+    
+    # Calculate 'date_dist' in WEEKS
+    date_dist = as.numeric(completion_date - request_date) / 7,
+    
+    # Create the month-year column for aggregation and plotting
+    monthyear = format(request_date, "%Y-%m"),
+    
+    # Standardize the 'done' column to ensure it matches the color mapping
+    #done = as.factor(ifelse(tolower(done) == "complete", "Completed", "In Progress"))
+    done = as.factor(done)
+  ) %>%
+  # Arrange data by request date for cleaner plotting
+  arrange(request_date)
+
+# Define a color palette for the 'done' status.
+#status_colors <- c("Completed" = "#1a9641", "In Progress" = "#fdae61")
+these <- (sort(unique(df$done)))
+#these <- these[these!=""]
+status_colors <- viridisLite::cividis(n=length(these))
+names(status_colors) <- these
+#status_colors
+# --- FIX: Define min/max dates for the date filter ---
+min_date <- min(df$request_date, na.rm = TRUE)
+max_date <- max(df$request_date, na.rm = TRUE)
+
+
+```
+
+Inputs {.sidebar}
+-----------------------------------------------------------------------
+
+**Dashboard Filters**
+
+Use the dropdown menus below to filter the data shown in the chart and table.
+
+```{r}
+# --- Shiny Input Controls ---
+# The choices for each filter are now dynamically generated from your data.
+selectInput("college_filter", 
+            label = "Filter by College:",
+            choices = c("All", unique(df$College)),
+            selected = "All")
+
+selectInput("lmi_filter", 
+            label = "Filter by LMI Request:",
+            choices = c("All", unique(df$LMI.Request)),
+            selected = "All")
+
+selectInput("assignee_filter", 
+            label = "Filter by Assignee:",
+            choices = c("All", unique(df$Assignee)),
+            selected = "All")
+
+selectInput("status_filter", 
+            label = "Filter by Status:",
+            choices = c("All", as.character(these)),
+            selected = "All")
+
+dateRangeInput("date_filter",
+               label = "Filter by Date Range:",
+               start = min_date,
+               end = max_date,
+               min = min_date,
+               max = max_date)
+
+# --- Reactive Data Filtering ---
+filtered_data <- reactive({
+  data <- df %>%
+    filter(!is.na(request_date) & !is.na(completion_date) & !is.na(date_dist))
+  
+  if (input$college_filter != "All") {
+    data <- data %>% filter(College == input$college_filter)
+  }
+  if (input$lmi_filter != "All") {
+    data <- data %>% filter(LMI.Request == input$lmi_filter)
+  }
+  if (input$assignee_filter != "All") {
+    data <- data %>% filter(Assignee == input$assignee_filter)
+  }
+  # --- FIX: Apply the new status filter ---
+  if (input$status_filter != "All") {
+    data <- data %>% filter(done == input$status_filter)
+  }
+  
+# --- FIX: Apply the date range filter ---
+  data <- data %>% 
+    filter(request_date >= input$date_filter[1] & request_date <= input$date_filter[2])
+
+  data <- data %>%
+    mutate(monthyear_date = as.Date(paste0(monthyear, "-01")))
+    
+  return(data)
+})
+```
+
+
+
+Column {data-width=150}
+-----------------------------------------------------------------------
+
+### Average Time
+
+```{r}
+# --- Value Box Output ---
+# This is now in its own column to avoid covering the graph.
+
+
+renderValueBox({
+  avg_time <- mean(filtered_data()$date_dist, na.rm = TRUE)
+  avg_count <- filtered_data() %>%
+  group_by(monthyear) %>%
+  count() %>%
+  ungroup() %>%
+  pull(n) %>%
+  mean(na.rm=T) %>%
+  round(1)
+  
+  valueBox(
+    value = paste(round(avg_time, 1), "Weeks ", avg_count, "per month"),
+    caption = "Avg LMI Completion Time",
+    icon = "fa-hourglass-half",
+    color = "#0072B2"
+  )
+})
+```
+
+Column {data-width=750}
+-----------------------------------------------------------------------
+
+### Chart
+
+```{r eval=FALSE, include=FALSE}
+# --- Plotly Chart Output ---
+renderPlotly({
+  plot_data <- filtered_data()
+  
+
+  
+  # --- FIX: Calculate monthly average FOR EACH 'done' status ---
+  monthly_avg_by_status <- plot_data %>%
+    group_by(monthyear_date, done) %>%
+    summarise(avg_dist = mean(date_dist, na.rm = TRUE), .groups = 'drop') %>%
+    arrange(monthyear_date)
+
+  # Create the plot
+  p <- plot_ly(data = plot_data, 
+               text = ~paste("<b>College:</b>", ~College,
+                             "<br><b>Request:</b>", ~LMI.Request,
+                             "<br><b>Completion Time:</b>", ~date_dist, " weeks"),
+               hoverinfo = 'text') %>%
+    
+    # Add the scatter plot markers for individual LMI requests
+    add_markers(
+      x = ~monthyear_date, 
+      y = ~date_dist, 
+      color = ~done, 
+      colors = status_colors,
+      name = ~done,
+      marker = list(size = 10, opacity = 0.7)
+    ) %>%
+  
+        # --- FIX: Add the line chart trace for the grouped monthly averages ---
+    add_trace(
+      data = monthly_avg_by_status,
+      x = ~monthyear_date,
+      y = ~avg_dist,
+      type = 'scatter',
+      mode = 'lines+markers',
+      # Group and color the lines by status
+      color = ~done,
+      colors = status_colors,
+      line = list(width = 4),
+      marker = list(size = 6),
+      # Hide the legend entries for the lines to avoid duplicates
+      showlegend = FALSE, 
+      hoverinfo = "none"
+    )  %>%
+    # Configure the layout of the chart
+    layout(
+      title = "LMI Request Completion Times",
+      xaxis = list(
+        title = "Month of Request",
+        type = 'date',
+        tickformat = "%b %Y",
+        dtick = "M1"
+      ),
+      yaxis = list(
+        title = "Completion Time (Weeks)"
+      ),
+      legend = list(
+        title = list(text='<b>Status</b>'),
+        orientation = "h", 
+        x = 0.5, xanchor = "center",
+        y = -0.2, yanchor = "top"
+      ),
+      margin = list(l = 60, r = 20, t = 40, b = 100)
+    )
+  
+  p
+})
+```
+
+```{r}
+renderPlotly({
+  plot_data <- filtered_data()
+  
+  if (nrow(plot_data) == 0) {
+    return(
+      plot_ly() %>% 
+        add_annotations(
+          text = "No data available for selected filters",
+          x = 0.5, y = 0.5, 
+          showarrow = FALSE,
+          font = list(size = 16)
+        ) %>%
+        layout(xaxis = list(showgrid = FALSE, zeroline = FALSE, showticklabels = FALSE),
+               yaxis = list(showgrid = FALSE, zeroline = FALSE, showticklabels = FALSE))
+    )
+  }
+  
+  # Ensure 'done' is a factor with correct levels
+  plot_data$done <- factor(plot_data$done, levels = these)
+  
+  # --- FIX: Calculate monthly average FOR EACH 'done' status ---
+  monthly_avg_by_status <- plot_data %>%
+    group_by(monthyear_date, done) %>%
+    summarise(avg_dist = mean(date_dist, na.rm = TRUE), .groups = 'drop',
+              vol = n()) %>%
+    arrange(monthyear_date)
+  
+  # Create the plot
+  p <- plot_ly() %>%
+    
+    # Add scatter points (jittered slightly for visibility)
+    add_markers(
+      data = plot_data,
+      x = ~monthyear_date,
+      y = ~date_dist,
+      color = ~done,
+      colors = status_colors,
+      marker = list(size = 10, opacity = 0.7),
+      hoverinfo = "text",
+      text = ~paste(
+        "<b>College:</b>", College,
+        "<br><b>Request:</b>", LMI.Request,
+        "<br><b>Completion Time:</b>", round(date_dist, 1), "weeks"
+      )
+    ) %>%
+        # --- FIX: Add the line chart trace for the grouped monthly averages ---
+    # Add the line chart trace for the grouped monthly averages
+    add_trace(
+      data = monthly_avg_by_status,
+      x = ~monthyear_date,
+      y = ~avg_dist,
+      type = 'scatter',
+      # FIX: Add 'text' to the mode to display labels on the chart
+      mode = 'lines+markers+text',
+      # Group and color the lines by status
+      color = ~done,
+      #color = "red",
+      colors = status_colors,
+      line = list(width = 2),
+      marker = list(size = 3),
+      # Hide the legend entries for the lines to avoid duplicates
+      showlegend = FALSE, 
+      hoverinfo = "none",
+      # --- FIX: Add text labels to the trend line ---
+      text = ~paste0(round(avg_dist, 1), " weeks<br>","(n=", vol,")"),
+      textposition = 'top center',
+      textfont = list(color = '#000000', size = 15)
+    ) %>%
+    
+    # Layout adjustments
+    layout(
+      title = "LMI Request Completion Times by Month",
+      xaxis = list(
+        title = "Month of Request",
+        type = "date",
+        tickformat = "%b %Y",
+        dtick = "M1"  # Ensures one tick per month
+      ),
+      yaxis = list(title = "Completion Time (Weeks)"),
+      legend = list(
+        orientation = "h",
+        x = 0.5, xanchor = "center",
+        y = -0.3  # Positions legend below the plot
+      ),
+      hovermode = "closest"
+    )
+  
+  p
+})
+```
+Row {data-height=350}
+-----------------------------------------------------------------------
+
+### Raw Data Table
+
+```{r}
+# --- Data Table Output ---
+renderDT({
+  table_data <- filtered_data() %>%
+    select(
+      College, 
+      Request = LMI.Request,
+      Assignee,
+      "Request Date" = request_date,
+      "Completion Time (Weeks)" = date_dist,
+      Status = done
+    ) %>%
+    mutate(`Completion Time (Weeks)` = round(`Completion Time (Weeks)`, 1))
+    
+  datatable(
+    table_data,
+    rownames = FALSE,
+    filter = 'top',
+    options = list(
+      pageLength = 5,
+      lengthMenu = c(5, 10, 25, 50),
+      scrollX = TRUE
+    )
+  )
+})
+
+```
